@@ -53,6 +53,7 @@ on a large database of PDF ECGs in multiple formats.
 | Sweep speed | 25 mm/s |
 | Gain | 5, 10 and 20 mm/mV, uniform across all leads |
 | Layouts | 12×1 rhythm; 4×3 2.5 s with 0, 1 or 3 rhythm strips; 6×2 5 s |
+| Paper Size | US Letter or A4 |
 | Pages | 1, or 2 where the second page carries no waveforms |
 | Compression | FlateDecode with a direct `/Length` |
 
@@ -95,6 +96,7 @@ Sample PDF and matching XML files are provided to test the software. XML files c
 | `exportfile` | Write the processed ECG data to `<basename>_digitized.csv` (or `_digitized_adu.csv`) |
 | `calcleads` | **(default)** Extracts leads I, II and V1–V6; computes leads III, aVR, aVL and aVF from leads I and II |
 | `pdfleads` | Extract all leads directly from the PDF |
+| `nowarnings` | Disable warnings.  This is independent of `verbose`. Errors and returned diagnostics are unaffected |
 
 
 ### MATLAB
@@ -239,30 +241,38 @@ has clipping, the derived leads also inherit that error.
 
 | Field | Contents |
 |:------|:------------|
-| `hz` | Sampling rate in Hz. |
-| `leadOrder` | Lead names in the order used throughout the output. |
-| `leadsMode` | Mode for augmented leads (`'calcleads'` or `'pdfleads'`). |
-| `ecgFormat` | Page layout of the source ECG (e.g. `'12×1'`). |
-| `ecgFormatStr` | Additional description of the PDF layout. |
-| `numPolylines` | Total number of vector polylines extracted. |
-| `numLeadsDetected` | Number of ECG leads detected. |
-| `cmMatrix` | Affine transform mapping source coordinates to centimeters. |
-| `certified` | Flag for if passed (`1`) or failed (`0`) certification. |
-| `diagnostics` | Structure containing results of validation tests. (see below) |
-| `lowPassFreq` | Low-pass filter cut-off frequency in Hz. |
+| `hz` | Sampling rate in Hz |
+| `leadOrder` | Lead names in the order used throughout the output |
+| `leadsMode` | Mode for augmented leads (`'calcleads'` or `'pdfleads'`) |
+| `ecgFormat` | Page layout of the source ECG (e.g. `'12×1'`) |
+| `ecgFormatStr` | Additional description of the PDF layout |
+| `numPolylines` | Total number of vector polylines extracted |
+| `numLeadsDetected` | Number of ECG leads detected |
+| `museVersion` | MUSE version |
+| `mediaBox` | Physical page dimensions |
+| `papersize` | Paper size (US Letter or A4) |
+| `cmMatrix` | Affine transform mapping source coordinates to centimeters |
+| `certified` | Flag for if passed (`1`) or failed (`0`) certification |
+| `diagnostics` | Structure containing results of validation tests (see below) |
+| `lowPassFreq` | Low-pass filter cut-off frequency in Hz |
 | `XMLmicrovoltsLSB` | μV per ADU (value used is assumed from MUSE). |
-| `unitsPerMv` | Stream units per millivolt. |
-| `mmPerMv` | ECG amplitude gain (mm per mV). |
-| `mmPerSec` | ECG sweep speed (mm per second). |
-| `alpha` | Stream-to-ADU conversion, α. |
-| `offsets` | Per-lead baseline offset for each lead in stream units. |
-| `numPages` | Number of pages in the source PDF. |
-| `numStreams` | Number of data streams. |
-| `clipping` | Nested structure with per-lead clipping details.  For each lead includes total number of clipped samples and which samples are clipped.  Includes rhythm strips if present. |
-| `maxStreamUnits` | Per-lead maximum value in stream units. |
-| `minStreamUnits` | Per-lead minimum value in stream units. |
+| `unitsPerMv` | Stream units per millivolt |
+| `mmPerMv` | ECG amplitude gain (mm per mV) |
+| `mmPerSec` | ECG sweep speed (mm per second) |
+| `alpha` | Stream-to-ADU conversion, $\hat{\alpha}$ |
+| `p` | Numerator in rational representation of $\hat{\alpha}$ |
+| `q` | Denominator in rational representation of $\hat{\alpha}$ |
+| `offsets` | Per-lead baseline offset for each lead in stream units |
+| `numPages` | Number of pages in the source PDF |
+| `numStreams` | Number of data streams |
+| `clipping` | Nested structure with per-lead clipping details.  For each lead includes total number of clipped samples and which samples are clipped.  Includes rhythm strips if present |
+| `maxStreamUnits` | Per-lead maximum value in stream units |
+| `minStreamUnits` | Per-lead minimum value in stream units |
 | ***Optional fields if rhythm strip is present*** | |
-| `rhythmStripLeads` | Rhythm strip lead names. |
+| `rhythmStripLeads` | Rhythm strip lead names |
+| `rhythmOffsets` | Per-lead baseline offset for each rhythm strip in stream units |
+| `maxStreamUnitsRhythm` | Rhythm strip per-lead maximum value in stream units |
+| `minStreamUnitsRhythm` | Rhythm strip per-lead minimum value in stream units |
 
 
 ### Diagnostics
@@ -274,15 +284,17 @@ The test results are explained in detail in the methods manuscript.
 |:---|:---|
 | `certified` | Overall certification result: passed (`1`), failed (`0`), or indeterminate (`NaN`).  |
 | `W` | Result of the residue width test. Note: calculated leads return `NaN` |
-| `WMargin` | How much of the expected residue arc is filled.  `0` is completely filled.  Positive values indicate the arc is not completely filled, and negative values indicate values outside the arc (test failed).|
-| `passWLimit` | The maximum value of `W` to pass the residue width test.  `W > passWLimit` fails.|
+| `WMargin` | How much of the expected residue arc is filled.  `0` is completely filled.  Positive values indicate the arc is not completely filled, and negative values indicate values outside the arc (test failed) |
+| `numResidueClasses` | Number of occupied residue classes |
+| `residueOccupancy` | Percent of the total possible residue classes that are occupied |
+| `passWLimit` | The maximum value of `W` to pass the residue width test.  `W > passWLimit` fails |
 | `passW` | Result of the residue width (`W`) test: passed (`1`), failed (`0`), or indeterminate (`NaN`) |
-| `GCD` | Greatest common divisor of the stream unit values.  Values > 1 fail. |
-| `numD` | Number of distinct differences used in the GCD test. |
-| `passGCD` | Result of the GCD test: passed (`1`), failed (`0`), or indeterminate (`NaN`)|
+| `GCD` | Greatest common divisor of the stream unit values.  Values > 1 fail |
+| `numD` | Number of distinct differences used in the GCD test |
+| `passGCD` | Result of the GCD test: passed (`1`), failed (`0`), or indeterminate (`NaN`) |
 | `BOut` | Number of residues falling outside the expected window.  Values > 0 fail |
 | `BOutClasses` | Number of distinct residue classes among those outliers in `BOut` |
-| `passB` | Result of the baseline test: passed (`1`), failed (`0`), or indeterminate (`NaN`).|
+| `passB` | Result of the baseline test: passed (`1`), failed (`0`), or indeterminate (`NaN`) |
 | ***Optional fields if in*** `calcleads` ***mode*** | |
 | `calcleadsOriginal` | The above values prior to any adjustment of leads III, aVR, aVL, and aVF due to `calcleads` mode.  In `calcleads` mode leads III, aVR, aVL, and aVF inherit certification from leads I and II.|
 | ***Optional fields if rhythm strip is present*** | |
