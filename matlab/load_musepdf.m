@@ -30,7 +30,7 @@
 % Options to include as strings after filename include:
 %
 % 'verbose' :: will print information on signal parsing/results/signal clipping when the function runs.  
-%        Default: If this string is not specified the function returns no text information.
+%        Default: If this string is not specified the function returns no informational output, but warnings remain enabled.
 % 
 % 'pdfleads' :: Extract all leads directly from the .pdf file
 % 
@@ -40,6 +40,9 @@
 % If 'pdfleads', 'calcleads', is not specified, the default is to use 'calcleads' 
 %
 % 'adu' :: Data is output in ADU values and not physical units of mV
+%
+% 'nowarnings' :: Suppress warnings issued by load_musepdf (independent of verbose). Errors and returned 
+%       diagnostics are unaffected.
 %
 % 'exportfile' :: will export the data from the .pdf into a .csv with the filename 'basename_digitized.csv'
 %       if output is in mV or 'basename_digitized_adu.csv' if output is in ADU units. 
@@ -122,7 +125,7 @@ arguments
 end
 
 arguments (Repeating)
-    varargin (1,:) char {mustBeMember(varargin, {'exportfile','verbose','calcleads','pdfleads','adu'})}
+    varargin (1,:) char {mustBeMember(varargin, {'exportfile','verbose','calcleads','pdfleads','adu', 'nowarnings'})}
 end
 
 % Defaults
@@ -130,6 +133,7 @@ exportfile = false;
 verbose = false;
 outputadu = false;
 leadsMode  = 'calc';   % 'calc' | 'pdf'
+nowarnings = false;
 
 % Parse varargin
 for k = 1:numel(varargin)
@@ -144,6 +148,8 @@ for k = 1:numel(varargin)
             leadsMode = 'pdf';
         case 'adu'
             outputadu = true;
+        case 'nowarnings'
+            nowarnings = true;
     end
 end
 
@@ -189,13 +195,41 @@ raw = raw(:)';
 rawStr = char(raw);
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% CHECK NUMBER OF PAGES
+% CHECK NUMBER OF PAGES/LAYOUT
 
-% Check that MUSE was used to generate the PDF because the code may not work for other manufacturers
+% Check that MUSE was used to generate the PDF.  If not present warn but
+% continue as if its not a MUSE PDF it will likely error downstream
 isMuse = ~isempty(regexp(rawStr, '/(?:Producer|Creator)\s*\(MUSE', 'once'));
 
 if ~isMuse
-    error('load_musepdf: PDF does not appeart be be from MUSE.')
+    warnNoTrace('load_musepdf:UnconfirmedManufacturer', 'MUSE not identified in PDF metadata. Attempting reconstruction.',nowarnings);
+end
+
+% Obtain MediaBox information
+mediaBox = [];
+
+token = regexp(rawStr, ...
+    '/MediaBox\s*\[([^\]]+)\]', 'tokens', 'once');
+
+if ~isempty(token)
+    mediaBox = sscanf(token{1}, '%f')';
+end
+
+if numel(mediaBox) ~= 4
+    error('Unable to determine PDF MediaBox.');
+end
+
+% Restrict processing to the 2 mediaBox values we have seen for US Letter
+% and A4 paper sizes.  In theory the mediaBox should not matter, if the cm
+% matrix is the same, but to avoid any unexpected issues and because only
+% these 2 values were seen we restrict values which allow processing to
+% proceed
+if isequal(mediaBox, [0 0 612 792])
+    papersize = 'US Letter';
+elseif isequal(mediaBox, [0 0 595 842])
+    papersize = 'A4';
+else
+    error('load_musepdf:UnsupportedMediaBox', 'Unsupported PDF MediaBox: %s. Only US Letter and A4 are supported.', mat2str(mediaBox));
 end
 
 % Count number of pages in the PDF.  In general we only want to parse
@@ -401,6 +435,15 @@ lpf_freq = str2double(regexp(content, 'Td \((\d+)Hz\) Tj ET', 'tokens', 'once'))
 
 % Extracted gain in mm/mV
 mm_per_mv = str2double(gain_pdf{1});
+
+% Extract MUSE software version
+versions = unique(regexp(content, '\d+\.\d+\.\d+', 'match'));
+
+if numel(versions) == 1
+    museVersion = versions{1};
+else
+    museVersion = 'Unknown';
+end
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % PARSE PDF CONTENT STREAM INTO POLYLINES
@@ -904,12 +947,12 @@ SB = sortedBaseline;
 
 % Determine ECG layout here so we can use the correct lead offsets for the specific ECG layout
 % offsets variable includes the offset values in ADU units for the 12 main leads in standard order
-lead_len = polyline_len(1:12);
+lead_len = nPts(candIdx12(1));
 
 % Signal length should be fs * duration in sec
 % 12L rhythm strip should be 10 sec.  Set at 9 sec in case some missing
 % samples or issues with rounding freq etc
-if unique(lead_len) > fs * 9 
+if lead_len > fs * 9 
     ecg_format_string = '12 rhythm strips';
     ecg_format_id = '12LRhythm';
 
@@ -919,7 +962,7 @@ if unique(lead_len) > fs * 9
 % 6x2 5 sec format has no rhythm strips but due to lead switching each non rhythm 
 % strip lead is 12 samples shorter than would be expected   So the length will be longer 
 % than 2.5 sec but shorter than 5 sec.  This format never has a rhythm strip.    
-elseif unique(lead_len) > fs * 2.5 && unique(lead_len) <= fs * 5
+elseif lead_len > fs * 2.5 && lead_len <= fs * 5
     ecg_format_string = sprintf('6x2 5s and %d rhythm strips',numRhythm);
     ecg_format_id = '6x2';
 
@@ -1006,6 +1049,8 @@ for k = 1:12
         diagnostics.certified.(lead_order{k}) = d.certified;
         diagnostics.W.(lead_order{k}) = d.W;
         diagnostics.WMargin.(lead_order{k}) = d.Wmargin;
+        diagnostics.numResidueClasses.(lead_order{k}) = d.numResidueClasses;
+        diagnostics.residueOccupancy.(lead_order{k}) = d.residueOccupancy;
         diagnostics.passWLimit.(lead_order{k}) = d.pass_W_limit;
         diagnostics.passW.(lead_order{k}) = d.pass_W;
         diagnostics.GCD.(lead_order{k}) = d.gcd;
@@ -1028,7 +1073,7 @@ for k = 1:12
             end
             
             if isnan(diagnostics.certified.(lead_order{k}))
-                fprintf('   Lead %s Certification Indeterminant!\n',lead_order{k});
+                fprintf('   Lead %s Certification Indeterminate!\n',lead_order{k});
             end
     end
 
@@ -1089,8 +1134,8 @@ if ~isempty(leadsToCalc)
     % leads inheret the certification of leads I and II. If leads I and II
     % are certified bit exact then any derivation from them is also
     % guarenteed to be bit exact.  If lead I or II fails certification, then the
-    % calculated leads fail certificatoin.  If Lead I or II is indeterminant (NaN), 
-    % then the calculated leads are also indeterminant (NaN).  We also do
+    % calculated leads fail certificatoin.  If Lead I or II is Indeterminate (NaN), 
+    % then the calculated leads are also Indeterminate (NaN).  We also do
     % not pass along the numeric values of W etc because they may not apply
 
     % Get lead I and II certification
@@ -1113,6 +1158,8 @@ if ~isempty(leadsToCalc)
         diagnostics.calcleadsOriginal.certified.(leadsToCalc{k}) = diagnostics.certified.(leadsToCalc{k});
         diagnostics.calcleadsOriginal.W.(leadsToCalc{k}) =  diagnostics.W.(leadsToCalc{k});
         diagnostics.calcleadsOriginal.WMargin.(leadsToCalc{k}) = diagnostics.WMargin.(leadsToCalc{k});
+        diagnostics.calcleadsOriginal.numResidueClasses.(leadsToCalc{k}) = diagnostics.numResidueClasses.(leadsToCalc{k});
+        diagnostics.calcleadsOriginal.residueOccupancy.(leadsToCalc{k}) = diagnostics.residueOccupancy.(leadsToCalc{k});
         diagnostics.calcleadsOriginal.passWLimit.(leadsToCalc{k}) = diagnostics.passWLimit.(leadsToCalc{k});
         diagnostics.calcleadsOriginal.passW.(leadsToCalc{k}) = diagnostics.passW.(leadsToCalc{k});
         diagnostics.calcleadsOriginal.GCD.(leadsToCalc{k}) = diagnostics.GCD.(leadsToCalc{k});
@@ -1127,6 +1174,8 @@ if ~isempty(leadsToCalc)
         diagnostics.certified.(leadsToCalc{k}) = calcLeadsCert;
         diagnostics.W.(leadsToCalc{k}) = nan;
         diagnostics.WMargin.(leadsToCalc{k}) = nan;
+        diagnostics.numResidueClasses.(leadsToCalc{k}) = nan;
+        diagnostics.residueOccupancy.(leadsToCalc{k}) = nan;
         diagnostics.passWLimit.(leadsToCalc{k}) = nan;
         diagnostics.passW.(leadsToCalc{k}) = nan;
         diagnostics.GCD.(leadsToCalc{k}) = nan;
@@ -1158,11 +1207,19 @@ end
 % Now deal with rhythm strips
 % This only applies to 4x3 with 1-3 rhythm strips
 
+% Store limits of signal for rhythm strips
+hiClipRhythm = zeros(1,numRhythm);
+loClipRhythm = zeros(1,numRhythm);
+
 if numRhythm > 0
     totalClippingRhythm = 0;
 
     for k = 1:numRhythm
         R = polylines{rhythmIdx(k)}(:,2);
+
+        % Assign rhythm strip limits 
+        hiClipRhythm(k) = max(R);
+        loClipRhythm(k) = min(R);
 
         % Clipping detection on raw stream based on max (21150) and min (450) stream values using min of 2 samples
         % If any lead (although its usually lead I) exceeds 21150 units the lead is clipped at this value
@@ -1182,6 +1239,8 @@ if numRhythm > 0
         diagnostics.rhythm.certified.(rhythmLead{k}) = d.certified;
         diagnostics.rhythm.W.(rhythmLead{k}) = d.W;
         diagnostics.rhythm.WMargin.(rhythmLead{k}) = d.Wmargin;
+        diagnostics.rhythm.numResidueClasses.(rhythmLead{k}) = d.numResidueClasses;
+        diagnostics.rhythm.residueOccupancy.(rhythmLead{k}) = d.residueOccupancy;
         diagnostics.rhythm.passWLimit.(rhythmLead{k}) = d.pass_W_limit;
         diagnostics.rhythm.passW.(rhythmLead{k}) = d.pass_W;
         diagnostics.rhythm.GCD.(rhythmLead{k}) = d.gcd;
@@ -1203,21 +1262,16 @@ if numRhythm > 0
             end
 
             if isnan(diagnostics.rhythm.certified.(rhythmLead{k}))
-                fprintf('   Rhythm Strip %s Certification Indeterminant!\n',lead_order{k});
+                fprintf('   Rhythm Strip %s Certification Indeterminate!\n',rhythmLead{k});
             end
         end
 
         if verbose && any(clipMask)     
-            % How far above/below baseline the clip ceiling sits (in mV)
-            hiClip = max(R);
-            loClip = min(R);
-            
             fprintf('   Rhythm Strip %s: %d clipped samples (%.2f%%); Data clipped to range ~[%d, %d] units\n', ...
                 rhythmLead{k}, sum(clipMask), 100*sum(clipMask)/numel(clipMask), ...
-                loClip, hiClip);
+                loClipRhythm(k), hiClipRhythm(k));
         end
     end
-
 end
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1289,10 +1343,12 @@ end
 
 % If ECG_certified = 0 here then we are done and the ECG failed
 % certification.  If ECG_certified still = 1 then have to check for any NaNs
-for k = 1:length(fn)
-    if isnan(diagnostics.certified.(fn{k}))
-        ECG_certified = nan;
-        break;
+if ECG_certified == 1
+    for k = 1:length(fn)
+        if isnan(diagnostics.certified.(fn{k}))
+            ECG_certified = nan;
+            break;
+        end
     end
 end
 
@@ -1306,29 +1362,47 @@ if isfield(diagnostics,'rhythm') && ECG_certified == 1
 end
 
 
-if verbose
-    if ECG_certified == 1
+% Print certification results
+if ECG_certified == 1
+    if verbose
         fprintf('\n*ECG Certification Passed!*\n');
-    elseif ECG_certified == 0
+    end
+
+elseif ECG_certified == 0
+    if ~nowarnings
+        fprintf('\n');
+        warnNoTrace('load_musepdf:CertificationFailed','ECG Certification Failed!', nowarnings);
+    elseif verbose
         fprintf('\n*ECG Certification Failed!*\n');
-    else
-        fprintf('\n*ECG Certification Indeterminant!*\n');
+    end
+
+elseif isnan(ECG_certified)
+    if ~nowarnings
+        fprintf('\n');
+        warnNoTrace('load_musepdf:CertificationIndeterminate', 'ECG Certification Indeterminate!', nowarnings);
+    elseif verbose
+        fprintf('\n*ECG Certification Indeterminate!*\n');
     end
 end
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % WRITE EXTRA DATA TO INFO
 
 info = struct( ...
     'hz', fs, ...
+    'isMuse', isMuse, ...
     'leadOrder', {lead_order}, ...
     'leadsMode', leadsMode, ...
     'ecgFormat', ecg_format_id, ...
     'ecgFormatStr', ecg_format_string, ...
     'numPolylines',   numel(polylines), ...
     'numLeadsDetected', sum(isBlack & nPts>1000), ...
+    'museVersion', museVersion, ...
     'cmMatrix', cmMatrix, ...
     'cm2',cmMatrix(2), ...
+    'mediaBox', mediaBox, ...
+    'papersize', papersize, ...
     'certified', ECG_certified, ...
     'diagnostics', diagnostics, ...
     'XMLmicrovoltsLSB', muV_per_LSB, ...
@@ -1338,6 +1412,8 @@ info = struct( ...
     'mmPerMv', mm_per_mv, ...
     'mmPerSec', 25, ...
     'alpha', alpha, ...
+    'p', ap, ...
+    'q', aq, ...
     'offsets', SB, ...
     'numPages', nPages, ...
     'numStreams', nStreams, ...
@@ -1348,6 +1424,9 @@ info = struct( ...
 % Add rhythm strip info for 4x3 format
 if numRhythm > 0
     info.rhythmStripLeads = rhythmLead';
+    info.rhythmOffsets = rhythmOffsets;
+    info.maxStreamUnitsRhythm = hiClipRhythm;
+    info.minStreamUnitsRhythm = loClipRhythm;
 end
 
 % Add certification to signals structure too
@@ -1506,6 +1585,8 @@ function [adu, diagnostics] = stream2adu(streamY, alpha, p, q, offsets, leadIdx)
     diagnostics.pass_W = Wticks <= qLim;
     diagnostics.pass_W_limit = qLim/q;            % back in stream units as easier to compare 
     diagnostics.Wmargin   = (qLim - Wticks)/q;    % In stream units: negative values are outside bound (W fails)
+    diagnostics.numResidueClasses = numel(Ru);    % Number of residue classes that are occupied
+    diagnostics.residueOccupancy = numel(Ru)/q;   % Proportion of possible residue classess occupied (1 = full, may be >1 if encoding model is violated) 
 
     % Deal with degenerate cases of flat leads or integer alpha  with q = 1
     if q == 1
@@ -1517,7 +1598,6 @@ function [adu, diagnostics] = stream2adu(streamY, alpha, p, q, offsets, leadIdx)
         diagnostics.pass_W = nan;     
     elseif numel(Ru) < 2
         % Flat lead: insufficient evidence
-        % The actual cutoff used here might warrant change at some point
         diagnostics.pass_W = nan;      
     end
     
@@ -1591,5 +1671,27 @@ function [adu, diagnostics] = stream2adu(streamY, alpha, p, q, offsets, leadIdx)
     else
         error('load_musepdf: Unable to assign lead certification')
     end
-
 end
+
+function warnNoTrace(id, mssg, nowarnings, varargin)
+% Supresses annoying backtraces with warnings
+
+    % Return if warnings disabled from command line    
+    if nowarnings
+        return;
+    end
+
+    % Save original warning backtrace state
+    origState = warning('query','backtrace');
+
+    % Automatically restore state when function exits
+    cleanupObj = onCleanup(@() warning(origState));
+
+    % Temporarily disable warning backtrace
+    warning('off','backtrace');
+
+    % Issue warning
+    warning(id, mssg, varargin{:});
+end
+
+

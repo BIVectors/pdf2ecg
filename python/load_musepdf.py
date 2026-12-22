@@ -28,7 +28,7 @@ INPUTS:
 Options to include as strings after filename include:
 
 'verbose' :: will print information on signal parsing/results/signal clipping when the function runs.  
-        Default: If this string is not specified the function returns no text information.
+        Default: If this string is not specified the function returns no informational output, but warnings remain enabled.
  
 'pdfleads' :: Extract all leads directly from the .pdf file
 
@@ -39,6 +39,9 @@ If 'pdfleads', 'calcleads', is not specified, the default is to use 'calcleads'
 
 'adu' :: Data is output in ADU values and not physical units of mV
 
+'nowarnings' :: Suppress warnings issued by load_musepdf (independent of verbose). Errors and returned 
+       diagnostics are unaffected.
+
 'exportfile' :: will export the data from the .pdf into a .csv with the filename 'basename_digitized.csv'
         if output is in mV or 'basename_digitized_adu.csv' if output is in ADU units. 
         Default: If this string is not specified the file is not exported to .csv
@@ -48,7 +51,8 @@ signals :: a structure containing the lead data in mV (signals["I"], signals["V1
         points in the full ECG (signals["totalClipping"]), sampling frequency (signals["hz"]), any rhythm strips if not in a 12 
         rhythm strip format (signals["rhythm"]), and if any rhythm strips have clipping (signals["totalClippingRhythm"])
 
-info :: Layout, calibration, and per-lead certification diagnostics.
+info :: Layout, calibration, PDF metadata (isMuse, museVersion, mediaBox, papersize), stream extrema, and per-lead certification 
+        diagnostics. Rhythm strip offsets and extrema are included when rhythm strips are present.
 
 *Note*: this function as currently only been tested and verified using GE MUSE format .pdf files with sweep 
 speeds are 25 mm/sec.  Variable voltage gains (5 mm/mV, 10 mm/mV, and 20 mm/mV) have been tested/validated.  
@@ -76,13 +80,29 @@ import math
 import os
 import re
 import zlib
+import warnings
 from fractions import Fraction
 
 # Prevent leakage of public names from other libraries
-__all__ = ["load_musepdf", "LoadMusePdfError"]
+__all__ = ["load_musepdf", "LoadMusePdfError", "LoadMusePdfWarning",
+           "UnconfirmedManufacturerWarning", "CertificationFailedWarning",
+           "CertificationIndeterminateWarning"]
 
 # Setup error class
 class LoadMusePdfError(Exception):
+    pass
+
+# Warning categories allow selective filtering using Python's warnings module.
+class LoadMusePdfWarning(UserWarning):
+    pass
+
+class UnconfirmedManufacturerWarning(LoadMusePdfWarning):
+    pass
+
+class CertificationFailedWarning(LoadMusePdfWarning):
+    pass
+
+class CertificationIndeterminateWarning(LoadMusePdfWarning):
     pass
 
 # Declare constants
@@ -90,7 +110,7 @@ class LoadMusePdfError(Exception):
 lead_order = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
 
 # Options for function
-VALID_OPTIONS = {"exportfile", "verbose", "calcleads", "pdfleads", "adu", "stream"}
+VALID_OPTIONS = {"exportfile", "verbose", "calcleads", "pdfleads", "adu", "nowarnings"}
 
 # Clipping limits in stream units
 MIN_CLIP_VAL = 450
@@ -192,6 +212,7 @@ def _detect_clipping(stream: np.ndarray, min_run_len: int = 1) -> np.ndarray:
     if max_y >= MAX_CLIP_VAL or min_y <= MIN_CLIP_VAL:
         clip_mask |= _find_plateaus(stream, MAX_CLIP_VAL, min_run_len)
         clip_mask |= _find_plateaus(stream, MIN_CLIP_VAL, min_run_len)
+
     return clip_mask
 
 
@@ -232,6 +253,8 @@ def _stream2adu(stream_y: np.ndarray, alpha: float, p: int, q: int,
     d["pass_W"] = bool(w_ticks <= q_lim)
     d["pass_W_limit"] = q_lim / q
     d["Wmargin"] = (q_lim - w_ticks) / q          # stream units; negative fails
+    d["numResidueClasses"] = Ru.size              # Number of residue classes that are occupied
+    d["residueOccupancy"] = Ru.size/q             # Proportion of possible residue classess occupied (1 = full, may be >1 if encoding model is violated)
 
     if q == 1:
         #  Integer alpha: no spread to measure.  This never shows up in  MUSE, but if it did 
@@ -241,8 +264,7 @@ def _stream2adu(stream_y: np.ndarray, alpha: float, p: int, q: int,
         d["pass_W"] = float("nan")
     
     elif Ru.size < 2:        
-        #  Flat lead: insufficient evidence
-        #  The actual cutoff used here might warrant change at some point 
+        #  Flat lead: insufficient evidence 
          d["pass_W"] = float("nan")  
 
     # GCD test catches if alpha is an integer submultiple of the true alpha 
@@ -325,6 +347,7 @@ def load_musepdf(pdf_file: str, *options: str):
     exportfile = "exportfile" in opts
     verbose = "verbose" in opts
     outputadu = "adu" in opts
+    nowarnings = "nowarnings" in opts
 
     leads_mode = "calc"    # 'calc' | 'pdf'; defaults to 'calcl
     for o in opts:                                
@@ -356,9 +379,32 @@ def load_musepdf(pdf_file: str, *options: str):
 
     raw_str = raw.decode("latin-1")             
 
-    # Check that MUSE was used to generate the PDF because the code may not work for other manufacturers
-    if re.search(r"/(?:Producer|Creator)\s*\(MUSE", raw_str) is None:
-        raise LoadMusePdfError("load_musepdf: PDF does not appear to be from MUSE.")
+    # Check that MUSE was used to generate the PDF.  If not present warn but continue as if its not a MUSE PDF it will likely error downstream
+    is_muse = re.search(r"/(?:Producer|Creator)\s*\(MUSE", raw_str) is not None
+
+    if not is_muse and not nowarnings:
+        warnings.warn("MUSE not identified in PDF metadata. Attempting reconstruction.",
+                      UnconfirmedManufacturerWarning, stacklevel=2)
+
+    # Obtain MediaBox information and require an exact match to one of the
+    # two page geometries observed in MUSE exports (no tolerance).
+    m = re.search(r"/MediaBox\s*\[([^\]]+)\]", raw_str)
+    try:
+        media_box = np.array([float(v) for v in m.group(1).split()]) if m else np.array([])
+    except ValueError:
+        raise LoadMusePdfError("load_musepdf: Unable to determine PDF MediaBox.") from None
+    if media_box.size != 4 or not np.all(np.isfinite(media_box)):
+        raise LoadMusePdfError("load_musepdf: Unable to determine PDF MediaBox.")
+    if np.array_equal(media_box, [0, 0, 612, 792]):
+        papersize = "US Letter"
+    elif np.array_equal(media_box, [0, 0, 595, 842]):
+        papersize = "A4"
+    else:
+        raise LoadMusePdfError(
+            "load_musepdf: Unsupported PDF MediaBox: %s. Only US Letter and A4 are supported."
+            % media_box
+        )
+ 
 
 
     # Count number of pages in the PDF.  In general we only want to parse
@@ -483,6 +529,10 @@ def load_musepdf(pdf_file: str, *options: str):
 
     m = re.search(r"Td \((\d+)Hz\) Tj ET", content)
     lpf_freq = float(m.group(1)) if m else float("nan")
+
+    # Extract MUSE software version (same heuristic as MATLAB).
+    versions = set(re.findall(r"\d+\.\d+\.\d+", content))
+    muse_version = next(iter(versions)) if len(versions) == 1 else "Unknown"
 
     #######################################################################################
     # PARSE PDF CONTENT STREAM INTO POLYLINES
@@ -832,7 +882,7 @@ def load_musepdf(pdf_file: str, *options: str):
     units_per_mv = units_per_mm * mm_per_mv
     units_per_sec = units_per_mm_sec * 25           # 25 mm/s enforced above
 
-    alpha = units_per_mm * mm_per_mv * (MUV_PER_LSB / 1000.0)
+    alpha = units_per_mm * mm_per_mv * MUV_PER_LSB / 1000.0
 
     # Need to get alpha in fractonal form for later certification tests
     # Find fractional representation of muV_per_LSB because this will have
@@ -929,8 +979,10 @@ def load_musepdf(pdf_file: str, *options: str):
     signals = {}
     clip_data = {}
     diagnostics = {k: {} for k in
-                   ("certified", "W", "WMargin", "passWLimit", "passW", "GCD",
-                    "numD", "passGCD", "BOut", "BOutClasses", "passB")}
+               ("certified", "W", "WMargin",
+                "numResidueClasses", "residueOccupancy",
+                "passWLimit", "passW", "GCD",
+                "numD", "passGCD", "BOut", "BOutClasses", "passB")}
     total_clipping = 0
     hi_clip = np.zeros(12)
     lo_clip = np.zeros(12)
@@ -961,6 +1013,8 @@ def load_musepdf(pdf_file: str, *options: str):
         diagnostics["certified"][lead] = d["certified"]
         diagnostics["W"][lead] = d["W"]
         diagnostics["WMargin"][lead] = d["Wmargin"]
+        diagnostics["numResidueClasses"][lead] = d["numResidueClasses"]
+        diagnostics["residueOccupancy"][lead] = d["residueOccupancy"] 
         diagnostics["passWLimit"][lead] = d["pass_W_limit"]
         diagnostics["passW"][lead] = d["pass_W"]
         diagnostics["GCD"][lead] = d["gcd"]
@@ -984,7 +1038,7 @@ def load_musepdf(pdf_file: str, *options: str):
             if d["certified"] == 0:
                 print("   Lead %s Certification Failed!" % lead)
             if _isnan(d["certified"]):
-                print("   Lead %s Certification Indeterminant!" % lead)
+                print("   Lead %s Certification Indeterminate!" % lead)
             if clip_mask.any():
                 print("   Lead %s: %d clipped samples (%.2f%%); data clipped to "
                       "range ~[%d, %d] units"
@@ -1030,8 +1084,8 @@ def load_musepdf(pdf_file: str, *options: str):
         # leads inheret the certification of leads I and II. If leads I and II
         # are certified bit exact then any derivation from them is also
         # guarenteed to be bit exact.  If lead I or II fails certification, then the
-        # calculated leads fail certificatoin.  If Lead I or II is indeterminant (NaN), 
-        # then the calculated leads are also indeterminant (NaN).  We also do
+        # calculated leads fail certificatoin.  If Lead I or II is Indeterminate (NaN), 
+        # then the calculated leads are also Indeterminate (NaN).  We also do
         # not pass along the numeric values of W etc because they may not apply
 
         certs = [diagnostics["certified"]["I"], diagnostics["certified"]["II"]]
@@ -1065,17 +1119,24 @@ def load_musepdf(pdf_file: str, *options: str):
 
     # Now deal with Rhythm strips (4x3 formats only)
     total_clipping_rhythm = 0
+    hi_clip_rhythm = np.zeros(num_rhythm)
+    lo_clip_rhythm = np.zeros(num_rhythm)
+
     if num_rhythm > 0:
         signals["rhythm"] = {}
         clip_data["rhythm"] = {}
         diagnostics["rhythm"] = {k: {} for k in
-                                 ("certified", "W", "WMargin", "passWLimit", "passW",
-                                  "GCD", "numD", "passGCD", "BOut", "BOutClasses",
-                                  "passB")}
+                         ("certified", "W", "WMargin",
+                          "numResidueClasses", "residueOccupancy",
+                          "passWLimit", "passW",
+                          "GCD", "numD", "passGCD", "BOut", "BOutClasses",
+                          "passB")}
 
         for k in range(num_rhythm):
             R = polylines[rhythm_idx[k]][:, 1]
             lead = rhythm_lead[k]
+            hi_clip_rhythm[k] = R.max()
+            lo_clip_rhythm[k] = R.min()
 
             # Clipping detection on raw stream based on max (21150) and min (450) stream values using min of 2 samples
             # If any lead (although its usually lead I) exceeds 21150 units the lead is clipped at this value
@@ -1095,6 +1156,8 @@ def load_musepdf(pdf_file: str, *options: str):
             rd["certified"][lead] = d["certified"]
             rd["W"][lead] = d["W"]
             rd["WMargin"][lead] = d["Wmargin"]
+            rd["numResidueClasses"][lead] = d["numResidueClasses"]
+            rd["residueOccupancy"][lead] = d["residueOccupancy"] 
             rd["passWLimit"][lead] = d["pass_W_limit"]
             rd["passW"][lead] = d["pass_W"]
             rd["GCD"][lead] = d["gcd"]
@@ -1115,12 +1178,12 @@ def load_musepdf(pdf_file: str, *options: str):
                 if d["certified"] == 0:
                     print("   Rhythm Strip %s Certification Failed!" % lead)
                 if _isnan(d["certified"]):
-                    print("   Rhythm Strip %s Certification Indeterminant!" % lead)
+                    print("   Rhythm Strip %s Certification Indeterminate!" % lead)
                 if clip_mask.any():
                     print("   Rhythm Strip %s: %d clipped samples (%.2f%%); Data clipped "
                           "to range ~[%d, %d] units"
                           % (lead, clip_mask.sum(), 100 * clip_mask.sum() / clip_mask.size,
-                             R.min(), R.max()))
+                             lo_clip_rhythm[k], hi_clip_rhythm[k]))
 
     #######################################################################################
     # CONVERT UNITS IF NEEDED
@@ -1172,27 +1235,39 @@ def load_musepdf(pdf_file: str, *options: str):
                 _isnan(v) for v in diagnostics["rhythm"]["certified"].values()):
             ecg_certified = float("nan")
 
-    if verbose:
-        if ecg_certified == 1:
-            print("\n*ECG Certification Passed!*")
-        elif ecg_certified == 0:
-            print("\n*ECG Certification Failed!*")
+    # Print certification results or issue a warning, independently of verbose.
+    if ecg_certified == 1:
+        verbosePrint("\n*ECG Certification Passed!*\n")
+
+    elif ecg_certified == 0:
+        if not nowarnings:
+            warnings.warn("ECG Certification Failed!", CertificationFailedWarning, stacklevel=2)
         else:
-            print("\n*ECG Certification Indeterminant!*")
+            verbosePrint("\n*ECG Certification Failed!*\n")
+
+    elif _isnan(ecg_certified):
+        if not nowarnings:
+            warnings.warn("ECG Certification Indeterminate!", CertificationIndeterminateWarning, stacklevel=2)
+        else:
+            verbosePrint("\n*ECG Certification Indeterminate!*\n")
 
     #######################################################################################
     # WRITE EXTRA DATA TO INFO
 
     info = {
         "hz": fs,
+        "isMuse": is_muse,
         "leadOrder": list(lead_order),
         "leadsMode": leads_mode,
         "ecgFormat": ecg_format_id,
         "ecgFormatStr": ecg_format_string,
         "numPolylines": n_polylines,
         "numLeadsDetected": int((is_black & (n_pts > 1000)).sum()),
+        "museVersion": muse_version,
         "cmMatrix": np.array(cm_matrix, dtype=float),
         "cm2": cm_matrix[1],
+        "mediaBox": media_box,
+        "papersize": papersize,
         "certified": ecg_certified,
         "diagnostics": diagnostics,
         "XMLmicrovoltsLSB": MUV_PER_LSB,
@@ -1202,7 +1277,8 @@ def load_musepdf(pdf_file: str, *options: str):
         "mmPerMv": mm_per_mv,
         "mmPerSec": 25,
         "alpha": alpha,
-        "alphaFraction": (ap, aq),
+        "p": ap, 
+        "q": aq,
         "offsets": SB,
         "numPages": n_pages,
         "numStreams": n_streams,
@@ -1214,6 +1290,9 @@ def load_musepdf(pdf_file: str, *options: str):
     # Add rhythm strip info for 4x3 format
     if num_rhythm > 0:
         info["rhythmStripLeads"] = list(rhythm_lead)
+        info["rhythmOffsets"] = rhythm_offsets
+        info["maxStreamUnitsRhythm"] = hi_clip_rhythm
+        info["minStreamUnitsRhythm"] = lo_clip_rhythm
 
     # Add certification to signals structure too
     signals["certified"] = ecg_certified
@@ -1238,5 +1317,4 @@ if __name__ == "__main__":
     args = ap_.parse_args()
 
     sig, nfo = load_musepdf(args.pdf, *args.options)
-    print("Format: %s | %d Hz | certified: %s"
-          % (nfo["ecgFormatStr"], nfo["hz"], nfo["certified"]))
+   
