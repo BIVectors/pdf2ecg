@@ -7,7 +7,7 @@
 [![badge](https://img.shields.io/badge/Python-3.14-blue?logo=python&logoColor=white)](https://www.python.org/) ![badge](https://img.shields.io/badge/NumPy-2.4-blue?logo=numpy&logoColor=white) [![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/BIVectors/pdf2ecg/HEAD?labpath=python/pdf2ecgdemo.ipynb)   
 ![badge](https://badgen.net/badge/License/GPL-3.0/?color=red)    
 [![badge](https://img.shields.io/badge/📄-Methods%20Manuscript-F7DF1E?style=flat)](https://www.medrxiv.org/content/10.64898/2026.09.23.26362281v1)    
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25511648.svg)](https://doi.org/10.5281/zenodo.25511648)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25511647.svg)](https://doi.org/10.5281/zenodo.25511647)
 
 **Jonathan W. Waks, MD   
 Harvard-Thorndike Electrophysiology Institute, Department of Cardiovascular Medicine,   
