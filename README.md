@@ -315,6 +315,11 @@ The test results are explained in detail in the methods manuscript.
 
 ---
 
+## Miscellaneous Functions 
+In the `misc` folder, a script called `compare_pdfxml_script.m` can be used to batch process/compare directories of PDF and XML files.  Update the folder paths, choose `pdfleads` or `calcleads`, and run the script.  Data is saved to a .mat file for future analysis.
+
+---
+
 ## Citation
 
 If you use this software, please cite:

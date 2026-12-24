@@ -609,8 +609,8 @@ for i = 1:nTokens
             if numel(opStack) >= 6
                 cmMatrix = opStack(end-5:end);   % [a b c d e f]
 
-                if cmMatrix(1) ~= 0 || cmMatrix(4) ~= 0 || abs(cmMatrix(2)) ~= abs(cmMatrix(3))
-                    error('load_musepdf: Unexpected cm matrix: [%s]. Expected MUSE-style rotated transform with a=d=0 and |b|=|c|.', sprintf('%g',cmMatrix));
+                if ~isequal(cmMatrix,[0 0.02835 -0.02835 0 612 0])
+                    error('load_musepdf: Unexpected cm matrix: [%s]. Expected [0 0.02835 -0.02835 0 612 0].', sprintf('%g',cmMatrix));
                 end
 
             end
@@ -718,7 +718,7 @@ nPts = cellfun(@(p) size(p, 1), polylines);
 isBlack = cellfun(@(c) max(c) < 0.3, plColors);
 
 % Emperically chose 500 samples as a minimum length as this can be used for 12 lead rhythm strips and 
-% other formats like 4x3 with shorter leads
+% other formats like 3x4 with shorter leads
 % Find indices where polyline is black AND has more than 500 points.
 candIdx = find(isBlack & nPts > 500);
 numExtractedLeads = numel(candIdx);
@@ -732,7 +732,7 @@ end
 polyline_len = cellfun(@(c) length(c), polylines(candIdx));
 
 % Want to choose the 12 leads that are the same length as this works for 12
-% lead rhythm strips or 4x3 format (will ignore the rhythm strips until later)
+% lead rhythm strips or 3x4 format (will ignore the rhythm strips until later)
 keepIdx = find(polyline_len == mode(polyline_len));
 
 % For each candidate polyline, compute the horizontal range -- max x minus min x.
@@ -750,7 +750,7 @@ for k = 1:numel(candIdx)
 end
 
 % candIdx is the index of all extracted polylines that are the ECG leads
-% This will be 12 for a rhythm strip ECG and 13-15 for a 4x3 ECG with 1-3
+% This will be 12 for a rhythm strip ECG and 13-15 for a 3x4 ECG with 1-3
 % rhythm strip leads at the bottom
 
 % At this point we have 12-15 waveform polylines but in arbitrary order which is
@@ -761,9 +761,9 @@ end
 % higher stream-y values correspond to higher positions on the displayed page. So lead I (top of the printout)
 % has the highest median y, lead V6 (bottom) has the lowest. Sorting descending puts I first, V6 last
 
-% However, for the 4x3 leads we also need to sort by horizontal position and vertical position
+% However, for the 3x4 leads we also need to sort by horizontal position and vertical position
 
-% Remove long rhythm strips in 4x3 - this has no effect for 12 rhythm strips
+% Remove long rhythm strips in 3x4 - this has no effect for 12 rhythm strips
 candIdx12 = candIdx(keepIdx);
 numLeads12 = numel(candIdx12);
 numRhythm = numel(candIdx) - numLeads12;
@@ -970,26 +970,26 @@ elseif lead_len > fs * 2.5 && lead_len <= fs * 5
     rhythmOffsets = [];
 
 
-% Everything else should be 4x3 2.5 sec with 0 or 3 rhythm strips
+% Everything else should be 3x4 2.5 sec with 0 or 3 rhythm strips
 else
     switch numRhythm
         case 0 
-            ecg_format_string = sprintf('4x3 2.5s and %d rhythm strips',numRhythm);
-            ecg_format_id = '4x3+0';
+            ecg_format_string = sprintf('3x4 2.5s and %d rhythm strips',numRhythm);
+            ecg_format_id = '3x4+0';
 
             offsets = repmat([SB(1) SB(2) SB(3)], 1, 4);
             rhythmOffsets = [];
 
         case 1
-            ecg_format_string = sprintf('4x3 2.5s and %d rhythm strips',numRhythm);
-            ecg_format_id = '4x3+1';
+            ecg_format_string = sprintf('3x4 2.5s and %d rhythm strips',numRhythm);
+            ecg_format_id = '3x4+1';
 
             offsets = repmat([SB(1) SB(2) SB(3)], 1, 4);
             rhythmOffsets = [SB(4)];
 
         case 3
-            ecg_format_string = sprintf('4x3 2.5s and %d rhythm strips',numRhythm);
-            ecg_format_id = '4x3+3';
+            ecg_format_string = sprintf('3x4 2.5s and %d rhythm strips',numRhythm);
+            ecg_format_id = '3x4+3';
 
             offsets = repmat([SB(1) SB(2) SB(3)], 1, 4);
             rhythmOffsets = [SB(4) SB(5) SB(6)];
@@ -1017,7 +1017,7 @@ hiClip = zeros(1,12);
 loClip = zeros(1,12);
 
 % Convert the 12L polylines into numeric signals (this does not include
-% rhythm strips on 4x3 format ECGs
+% rhythm strips on 3x4 format ECGs
 for k = 1:12
 
     % Pull out the ECG lead polylines (indices are in wfIdx)
@@ -1205,7 +1205,7 @@ end
 
 
 % Now deal with rhythm strips
-% This only applies to 4x3 with 1-3 rhythm strips
+% This only applies to 3x4 with 1-3 rhythm strips
 
 % Store limits of signal for rhythm strips
 hiClipRhythm = zeros(1,numRhythm);
@@ -1300,7 +1300,7 @@ end
 clipData.totalClipping = totalClipping;
 signals.totalClipping = totalClipping;
 
-% Export total number of clipped points in rhythm strips for 4x2 format - put in signals and info
+% Export total number of clipped points in rhythm strips for 3x4 format - put in signals and info
 if numRhythm > 0
     clipData.totalClippingRhythm = totalClippingRhythm;
     signals.totalClippingRhythm = totalClippingRhythm;
@@ -1421,7 +1421,7 @@ info = struct( ...
     'maxStreamUnits', hiClip, ...
     'minStreamUnits', loClip);
 
-% Add rhythm strip info for 4x3 format
+% Add rhythm strip info for 3x4 format
 if numRhythm > 0
     info.rhythmStripLeads = rhythmLead';
     info.rhythmOffsets = rhythmOffsets;

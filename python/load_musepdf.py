@@ -656,12 +656,12 @@ def load_musepdf(pdf_file: str, *options: str):
             #  Get matrix converting units to physical units 
             if len(op_stack) >= 6:
                 cm_matrix = list(op_stack[-6:])     # [a b c d e f]
-                if (cm_matrix[0] != 0 or cm_matrix[3] != 0
-                        or abs(cm_matrix[1]) != abs(cm_matrix[2])):
+                if cm_matrix != [0, 0.02835, -0.02835, 0, 612, 0]:
                     raise LoadMusePdfError(
-                        "load_musepdf: Unexpected cm matrix: [%s]. Expected MUSE-style "
-                        "rotated transform with a=d=0 and |b|=|c|."
-                        % "".join("%g" % x for x in cm_matrix)
+                        "load_musepdf: Unexpected cm matrix: [%s]. "
+                        "Expected [0 0.02835 -0.02835 0 612 0]. "
+                        "Method not validated for other matrices."
+                        % " ".join("%.10g" % x for x in cm_matrix)
                     )
             op_stack = []
 
@@ -746,7 +746,7 @@ def load_musepdf(pdf_file: str, *options: str):
     is_black = np.array([max(c) < 0.3 for c in pl_colors], dtype=bool)
 
     # Emperically chose 500 samples as a minimum length as this can be used for 12 lead rhythm strips and 
-    # other formats like 4x3 with shorter leads
+    # other formats like 3x4 with shorter leads
     # Find indices where polyline is black AND has more than 500 points.
     cand_idx = np.flatnonzero(is_black & (n_pts > 500))
     if cand_idx.size < 12:
@@ -757,7 +757,7 @@ def load_musepdf(pdf_file: str, *options: str):
 
     # Keep the 12 polylines of equal length; longer ones are rhythm strips candIdx is the index of all 
     # extracted polylines that are the ECG leads.  This will be 12 for a rhythm strip ECG and 13-15 
-    # for a 4x3 ECG with 1-3 rhythm strip leads at the bottom.
+    # for a 3x4 ECG with 1-3 rhythm strip leads at the bottom.
 
     # At this point we have 12-15 waveform polylines but in arbitrary order which is
     # the order they happened to be drawn in the PDF, which isn't necessarily top-to-bottom on the page.
@@ -767,7 +767,7 @@ def load_musepdf(pdf_file: str, *options: str):
     # higher stream-y values correspond to higher positions on the displayed page. So lead I (top of the printout)
     # has the highest median y, lead V6 (bottom) has the lowest. Sorting descending puts I first, V6 last
 
-    # However, for the 4x3 leads we also need to sort by horizontal position and vertical position
+    # However, for the 3x4 leads we also need to sort by horizontal position and vertical position
 
     polyline_len = n_pts[cand_idx]
     modal_len = _mode(polyline_len)
@@ -960,13 +960,13 @@ def load_musepdf(pdf_file: str, *options: str):
         rhythm_offsets = np.array([])
 
     else:
-        # Everything else should be 4x3 2.5 sec with 0 or 3 rhythm strips
+        # Everything else should be 3x4 2.5 sec with 0 or 3 rhythm strips
         if num_rhythm not in (0, 1, 3):
             raise LoadMusePdfError(
                 "load_musepdf: Number of rhythm strips (%d) is not supported" % num_rhythm
             )
-        ecg_format_string = "4x3 2.5s and %d rhythm strips" % num_rhythm
-        ecg_format_id = "4x3+%d" % num_rhythm
+        ecg_format_string = "3x4 2.5s and %d rhythm strips" % num_rhythm
+        ecg_format_id = "3x4+%d" % num_rhythm
         offsets = np.tile(SB[:3], 4)
         rhythm_offsets = SB[3:3 + num_rhythm] if num_rhythm else np.array([])
 
@@ -988,7 +988,7 @@ def load_musepdf(pdf_file: str, *options: str):
     lo_clip = np.zeros(12)
 
     # Convert the 12L polylines into numeric signals (this does not include
-    # rhythm strips on 4x3 format ECGs
+    # rhythm strips on 3x4 format ECGs
 
     for k in range(12):
         stream_y = polylines[cand_idx12[k]][:, 1]
@@ -1117,7 +1117,7 @@ def load_musepdf(pdf_file: str, *options: str):
             % " ".join(str(n) for n in lead_lengths)
         )
 
-    # Now deal with Rhythm strips (4x3 formats only)
+    # Now deal with Rhythm strips (3x4 formats only)
     total_clipping_rhythm = 0
     hi_clip_rhythm = np.zeros(num_rhythm)
     lo_clip_rhythm = np.zeros(num_rhythm)
@@ -1287,7 +1287,7 @@ def load_musepdf(pdf_file: str, *options: str):
         "minStreamUnits": lo_clip,
     }
 
-    # Add rhythm strip info for 4x3 format
+    # Add rhythm strip info for 3x4 format
     if num_rhythm > 0:
         info["rhythmStripLeads"] = list(rhythm_lead)
         info["rhythmOffsets"] = rhythm_offsets
